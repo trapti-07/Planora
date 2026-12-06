@@ -1,8 +1,16 @@
 import axios from 'axios';
 
+const DEPLOYED_BACKEND_API_URL = 'https://planora-backend-5cjp.onrender.com/api';
+
 export function resolveApiBaseUrl() {
   const raw = (import.meta.env.VITE_API_URL || '').trim().replace(/^['"]|['"]$/g, '');
   if (!raw) {
+    if (
+      typeof window !== 'undefined' &&
+      window.location.hostname === 'planora-frontend-drea.onrender.com'
+    ) {
+      return DEPLOYED_BACKEND_API_URL;
+    }
     return '/api';
   }
   const normalized = raw.replace(/\/+$/, '');
