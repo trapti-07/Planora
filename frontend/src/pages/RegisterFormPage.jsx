@@ -48,16 +48,23 @@ export default function RegisterFormPage({ role }) {
     setError('');
     try {
       let deptList = null;
+      let primaryError = null;
       try {
         const deptRes = await api.get('/departments');
         if (Array.isArray(deptRes.data?.departments)) {
           deptList = deptRes.data.departments;
         }
-      } catch {
-        // Fallback directly to backend port 5000 if Vite /api proxy is unavailable
+      } catch (err) {
+        primaryError = err;
       }
 
-      if (!deptList) {
+      const isLocalHttp =
+        window.location.protocol === 'http:' &&
+        /^(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/.test(
+          window.location.hostname
+        );
+
+      if (!deptList && !import.meta.env.VITE_API_URL && isLocalHttp) {
         const fallbackBase = `http://${window.location.hostname}:5000/api`;
         const fallbackRes = await axios.get(`${fallbackBase}/departments`);
         if (Array.isArray(fallbackRes.data?.departments)) {
@@ -66,11 +73,18 @@ export default function RegisterFormPage({ role }) {
       }
 
       if (!deptList) {
-        throw new Error('Invalid departments response');
+        throw primaryError || new Error('Invalid departments response');
       }
+
       setDepartments(deptList);
-    } catch {
-      setError('Unable to load departments. Please ensure the backend server is running and try again.');
+      if (deptList.length === 0) {
+        setError('No active departments found in the database. Please contact the Administrator.');
+      }
+    } catch (err) {
+      setError(
+        err.response?.data?.message ||
+          'Unable to load departments. Please ensure the backend server is running and try again.'
+      );
     } finally {
       setLoadingInit(false);
     }
