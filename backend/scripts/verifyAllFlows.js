@@ -59,16 +59,12 @@ async function run() {
   const { port } = server.address();
   baseUrl = `http://127.0.0.1:${port}/api`;
 
-  console.log('1. Testing Health & Dev Status...');
+  console.log('1. Testing Health...');
   const health = await api('/health');
   assert.strictEqual(health.status, 200);
   assert.strictEqual(health.data.success, true);
 
-  const devStatus = await api('/auth/dev-status');
-  assert.strictEqual(devStatus.status, 200);
-  assert.strictEqual(devStatus.data.devVerificationEnabled, true);
-
-  console.log('2. Testing Security: Block Public Admin & Unverified Staff Registration...');
+  console.log('2. Testing Security: Block Public Admin Registration...');
   const adminRegAttempt = await api('/auth/register', {
     method: 'POST',
     body: {
@@ -79,31 +75,27 @@ async function run() {
       confirmPassword: 'Password123',
       employeeId: 'ADM-999',
       designation: 'Hacker',
-      devVerificationCode: 'DEV-ADM',
+      mobileNumber: '9876543200',
     },
   });
   assert.strictEqual(adminRegAttempt.status, 403);
 
-  for (const staffRole of ['Faculty', 'HOD', 'Director']) {
-    const fakeStaffAttempt = await api('/auth/register', {
-      method: 'POST',
-      body: {
-        role: staffRole,
-        fullName: `Fake ${staffRole}`,
-        email: `random.${staffRole.toLowerCase()}@planora.test`,
-        password: 'Password123',
-        confirmPassword: 'Password123',
-        department: staffRole === 'Director' ? undefined : cseDept._id,
-        employeeId: `${staffRole.toUpperCase()}-FAKE-999`,
-        designation: staffRole,
-        mobileNumber: '9876543200',
-        devVerificationCode: 'WRONG',
-      },
-    });
-    assert.strictEqual(fakeStaffAttempt.status, 403, `${staffRole} should require dev verification`);
-  }
+  const invalidRoleAttempt = await api('/auth/register', {
+    method: 'POST',
+    body: {
+      role: 'SuperUser',
+      fullName: 'Fake Role',
+      email: 'fakerole@planora.test',
+      password: 'Password123',
+      confirmPassword: 'Password123',
+      employeeId: 'SUP-999',
+      designation: 'Hacker',
+      mobileNumber: '9876543200',
+    },
+  });
+  assert.strictEqual(invalidRoleAttempt.status, 403);
 
-  console.log('3. Registering Arbitrary Students (Direct, No Dev Test Records) & Verified Staff...');
+  console.log('3. Registering Student, Faculty, HOD, and Director Directly (No Approval/Dev Code Required)...');
   // Missing mobileNumber must fail with 400
   const missingMobileAttempt = await api('/auth/register/student', {
     method: 'POST',
@@ -202,13 +194,12 @@ async function run() {
     body: {
       role: 'Faculty',
       fullName: 'Prof. Missing Mobile',
-      employeeId: 'FAC-CSE-001',
-      email: 'faculty.cse@planora.test',
+      employeeId: 'FAC-CSE-901',
+      email: 'faculty.missing@college.edu',
       department: cseDept._id,
       designation: 'Assistant Professor',
       password: 'Password123',
       confirmPassword: 'Password123',
-      devVerificationCode: 'DEV-FAC-CSE',
     },
   });
   assert.strictEqual(missingStaffMobile.status, 400);
@@ -218,32 +209,42 @@ async function run() {
     body: {
       role: 'Faculty',
       fullName: 'Prof. Neha Gupta',
-      employeeId: 'FAC-CSE-001',
-      email: 'faculty.cse@planora.test',
+      employeeId: 'FAC-CSE-901',
+      email: 'faculty.cse.open@college.edu',
       department: cseDept._id,
       designation: 'Assistant Professor',
       mobileNumber: '9876543221',
       password: 'Password123',
       confirmPassword: 'Password123',
-      devVerificationCode: 'DEV-FAC-CSE',
     },
   });
   assert.strictEqual(facCseReg.status, 201, facCseReg.data.message);
+  assert.strictEqual(facCseReg.data.user.role, 'Faculty');
   const facCseToken = facCseReg.data.token;
+
+  // Verify Faculty login & dashboard access + password hashed in MongoDB
+  const facUserDb = await User.findOne({ email: 'faculty.cse.open@college.edu' }).select('+password').lean();
+  assert.ok(facUserDb.password.startsWith('$2') && facUserDb.password.length === 60, 'Password must be bcrypt hashed');
+  const facLogin = await api('/auth/login', {
+    method: 'POST',
+    body: { email: 'faculty.cse.open@college.edu', password: 'Password123' },
+  });
+  assert.strictEqual(facLogin.status, 200);
+  assert.strictEqual(facLogin.data.user.role, 'Faculty');
+  assert.strictEqual((await api('/dashboard/faculty', { token: facLogin.data.token })).status, 200);
 
   const facEceReg = await api('/auth/register', {
     method: 'POST',
     body: {
       role: 'Faculty',
-      employeeId: 'FAC-ECE-001',
+      employeeId: 'FAC-ECE-901',
       fullName: 'Prof. Vikram Rao',
-      email: 'faculty.ece@planora.test',
+      email: 'faculty.ece.open@college.edu',
       department: eceDept._id,
       designation: 'Associate Professor',
       mobileNumber: '9876543222',
       password: 'Password123',
       confirmPassword: 'Password123',
-      devVerificationCode: 'DEV-FAC-ECE',
     },
   });
   assert.strictEqual(facEceReg.status, 201, facEceReg.data.message);
@@ -254,35 +255,49 @@ async function run() {
     body: {
       role: 'HOD',
       fullName: 'Dr. Anjali Mehta',
-      employeeId: 'HOD-CSE-001',
-      email: 'hod.cse@planora.test',
+      employeeId: 'HOD-CSE-901',
+      email: 'hod.cse.open@college.edu',
       department: cseDept._id,
       designation: 'Head of Department (CSE)',
       mobileNumber: '9876543223',
       password: 'Password123',
       confirmPassword: 'Password123',
-      devVerificationCode: 'DEV-HOD-CSE',
     },
   });
   assert.strictEqual(hodCseReg.status, 201, hodCseReg.data.message);
+  assert.strictEqual(hodCseReg.data.user.role, 'HOD');
   const hodCseToken = hodCseReg.data.token;
+
+  const hodLogin = await api('/auth/login', {
+    method: 'POST',
+    body: { email: 'hod.cse.open@college.edu', password: 'Password123' },
+  });
+  assert.strictEqual(hodLogin.status, 200);
+  assert.strictEqual((await api('/dashboard/hod', { token: hodLogin.data.token })).status, 200);
 
   const dirReg = await api('/auth/register', {
     method: 'POST',
     body: {
       role: 'Director',
       fullName: 'Dr. S. K. Iyer',
-      employeeId: 'DIR-INST-001',
-      email: 'director@planora.test',
+      employeeId: 'DIR-INST-901',
+      email: 'director.open@college.edu',
       designation: 'Institute Director',
       mobileNumber: '9876543224',
       password: 'Password123',
       confirmPassword: 'Password123',
-      devVerificationCode: 'DEV-DIR-INST',
     },
   });
   assert.strictEqual(dirReg.status, 201, dirReg.data.message);
+  assert.strictEqual(dirReg.data.user.role, 'Director');
   const dirToken = dirReg.data.token;
+
+  const dirLogin = await api('/auth/login', {
+    method: 'POST',
+    body: { email: 'director.open@college.edu', password: 'Password123' },
+  });
+  assert.strictEqual(dirLogin.status, 200);
+  assert.strictEqual((await api('/dashboard/director', { token: dirLogin.data.token })).status, 200);
 
   const adminLogin = await api('/auth/login', {
     method: 'POST',

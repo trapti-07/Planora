@@ -12,7 +12,7 @@ const config = {
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   nodeEnv: process.env.NODE_ENV || 'development',
   enableDevVerification:
-    (process.env.NODE_ENV || 'development') !== 'production' &&
+    
     process.env.ENABLE_DEV_VERIFICATION === 'true',
   frontendUrl,
   allowedOrigins: Array.from(

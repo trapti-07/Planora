@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import axios from 'axios';
 import { Eye, EyeOff } from 'lucide-react';
 import api from '../api/axios';
 import BrandLogo from '../components/BrandLogo';
@@ -14,9 +15,7 @@ export default function RegisterFormPage({ role }) {
   const redirectParam = searchParams.get('redirect');
 
   const [departments, setDepartments] = useState([]);
-  const [devStatus, setDevStatus] = useState({ devVerificationEnabled: false, testRecords: null });
   const [loadingInit, setLoadingInit] = useState(true);
-  const [showTestRef, setShowTestRef] = useState(false);
 
   const [form, setForm] = useState({
     fullName: '',
@@ -29,7 +28,6 @@ export default function RegisterFormPage({ role }) {
     mobileNumber: '',
     password: '',
     confirmPassword: '',
-    devVerificationCode: '',
   });
 
   const [submitting, setSubmitting] = useState(false);
@@ -39,36 +37,48 @@ export default function RegisterFormPage({ role }) {
 
   const isStudent = role === 'Student';
   const needsDepartment = role === 'Student' || role === 'Faculty' || role === 'HOD';
-  const roleTestRecords = devStatus.testRecords?.[role] || [];
 
-  useEffect(() => {
-    let active = true;
-    async function loadInit() {
+  const loadPrerequisites = useCallback(async () => {
+    if (!needsDepartment) {
+      setError('');
+      setLoadingInit(false);
+      return;
+    }
+    setLoadingInit(true);
+    setError('');
+    try {
+      let deptList = null;
       try {
-        if (isStudent) {
-          const deptRes = await api.get('/departments');
-          if (!active) return;
-          setDepartments(deptRes.data.departments || []);
-        } else {
-          const [deptRes, devRes] = await Promise.all([
-            api.get('/departments'),
-            api.get('/auth/dev-status'),
-          ]);
-          if (!active) return;
-          setDepartments(deptRes.data.departments || []);
-          setDevStatus(devRes.data);
+        const deptRes = await api.get('/departments');
+        if (Array.isArray(deptRes.data?.departments)) {
+          deptList = deptRes.data.departments;
         }
       } catch {
-        if (active) setError('Unable to load registration prerequisites.');
-      } finally {
-        if (active) setLoadingInit(false);
+        // Fallback directly to backend port 5000 if Vite /api proxy is unavailable
       }
+
+      if (!deptList) {
+        const fallbackBase = `http://${window.location.hostname}:5000/api`;
+        const fallbackRes = await axios.get(`${fallbackBase}/departments`);
+        if (Array.isArray(fallbackRes.data?.departments)) {
+          deptList = fallbackRes.data.departments;
+        }
+      }
+
+      if (!deptList) {
+        throw new Error('Invalid departments response');
+      }
+      setDepartments(deptList);
+    } catch {
+      setError('Unable to load departments. Please ensure the backend server is running and try again.');
+    } finally {
+      setLoadingInit(false);
     }
-    loadInit();
-    return () => {
-      active = false;
-    };
-  }, [isStudent]);
+  }, [needsDepartment]);
+
+  useEffect(() => {
+    loadPrerequisites();
+  }, [loadPrerequisites]);
 
   if (user) {
     return <Navigate to={redirectParam || getRoleHomeRoute(user.role)} replace />;
@@ -76,20 +86,6 @@ export default function RegisterFormPage({ role }) {
 
   const handleChange = (e) => {
     setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }));
-  };
-
-  const applyTestRecord = (rec) => {
-    const matchedDept = departments.find((d) => d.code === rec.departmentCode);
-    setForm((prev) => ({
-      ...prev,
-      email: rec.email || '',
-      enrollmentNumber: rec.enrollmentNumber || '',
-      employeeId: rec.employeeId || '',
-      department: matchedDept ? matchedDept._id : '',
-      semester: rec.semester ? String(rec.semester) : prev.semester,
-      designation: rec.designation || prev.designation,
-      devVerificationCode: rec.devVerificationCode || '',
-    }));
   };
 
   const handleSubmit = async (e) => {
@@ -126,7 +122,6 @@ export default function RegisterFormPage({ role }) {
           mobileNumber: form.mobileNumber.trim(),
           employeeId: form.employeeId.trim(),
           designation: form.designation.trim(),
-          devVerificationCode: form.devVerificationCode.trim(),
           ...(needsDepartment ? { department: form.department } : {}),
         };
         response = await api.post('/auth/register', staffPayload);
@@ -171,67 +166,22 @@ export default function RegisterFormPage({ role }) {
 
           {loadingInit ? (
             <LoadingSpinner text="Loading registration form..." />
-          ) : !isStudent && !devStatus.devVerificationEnabled ? (
-            <div className="alert alert-warning">
-              <strong>Production Mode Active:</strong> Staff self-registration via development test verification is
-              disabled. Please contact your Administrator for account provisioning.
-            </div>
           ) : (
             <>
-              {!isStudent && (
-                <div className="alert alert-info">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-                    <span>
-                      <strong>Development Mode Only:</strong> Official college records are not connected yet.
-                      Identity and role are verified on the backend against synthetic test records.
-                    </span>
+              {error && (
+                <div className="alert alert-error" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <span>{error}</span>
+                  {needsDepartment && departments.length === 0 && (
                     <button
                       type="button"
                       className="btn btn-outline btn-sm"
-                      onClick={() => setShowTestRef((v) => !v)}
+                      onClick={loadPrerequisites}
                     >
-                      {showTestRef ? 'Hide Test Records' : 'View Dev Test Records'}
+                      Retry
                     </button>
-                  </div>
-
-                  {showTestRef && roleTestRecords.length > 0 && (
-                    <div style={{ marginTop: 12, overflowX: 'auto' }}>
-                      <table className="data-table" style={{ fontSize: '0.8rem' }}>
-                        <thead>
-                          <tr>
-                            <th>Employee ID</th>
-                            <th>Test Email</th>
-                            {needsDepartment && <th>Dept</th>}
-                            <th>Dev Code</th>
-                            <th>Action</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {roleTestRecords.map((rec) => (
-                            <tr key={rec.email}>
-                              <td>{rec.employeeId}</td>
-                              <td>{rec.email}</td>
-                              {needsDepartment && <td>{rec.departmentCode}</td>}
-                              <td><code>{rec.devVerificationCode}</code></td>
-                              <td>
-                                <button
-                                  type="button"
-                                  className="btn btn-primary btn-sm"
-                                  onClick={() => applyTestRecord(rec)}
-                                >
-                                  Fill
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
                   )}
                 </div>
               )}
-
-              {error && <div className="alert alert-error">{error}</div>}
 
               <form onSubmit={handleSubmit}>
                 <div className="form-grid">
@@ -366,23 +316,6 @@ export default function RegisterFormPage({ role }) {
                       required
                     />
                   </div>
-
-                  {!isStudent && (
-                    <div className="form-group">
-                      <label className="form-label" htmlFor="reg-devCode">
-                        Dev Test Verification Code *
-                      </label>
-                      <input
-                        id="reg-devCode"
-                        name="devVerificationCode"
-                        className="form-input"
-                        placeholder="From Dev Test Records"
-                        value={form.devVerificationCode}
-                        onChange={handleChange}
-                        required
-                      />
-                    </div>
-                  )}
 
                   <div className="form-group">
                     <label className="form-label" htmlFor="reg-password">Password *</label>

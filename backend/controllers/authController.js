@@ -1,6 +1,5 @@
 const jwt = require('jsonwebtoken');
 const config = require('../config/env');
-const { DEV_TEST_RECORDS, verifyDevRecord } = require('../config/devTestRecords');
 const User = require('../models/User');
 const Department = require('../models/Department');
 const { createAuditLog } = require('../utils/auditLogger');
@@ -44,8 +43,8 @@ function validateCommonRegistrationInput({ fullName, email, password, confirmPas
 exports.getDevStatus = (req, res) => {
   res.json({
     success: true,
-    devVerificationEnabled: config.enableDevVerification,
-    testRecords: config.enableDevVerification ? DEV_TEST_RECORDS : null,
+    devVerificationEnabled: false,
+    testRecords: null,
   });
 };
 
@@ -152,9 +151,13 @@ exports.registerStudent = async (req, res, next) => {
   }
 };
 
-// POST /api/auth/register (Staff: Faculty, HOD, Director with dev test verification; Admin always blocked)
+// POST /api/auth/register (Public registration for Faculty, HOD, Director; delegates Student; Admin always blocked)
 exports.register = async (req, res, next) => {
   try {
+    if (req.body?.role === 'Student') {
+      return exports.registerStudent(req, res, next);
+    }
+
     const {
       role,
       fullName,
@@ -165,27 +168,17 @@ exports.register = async (req, res, next) => {
       employeeId,
       designation,
       mobileNumber,
-      devVerificationCode,
     } = req.body;
 
     // 1. Strictly prohibit Admin or invalid role registration
     if (!role || !STAFF_REGISTER_ROLES.includes(role)) {
       return res.status(403).json({
         success: false,
-        message: 'Staff registration is only allowed for Faculty, HOD, or Director roles. Students must use Student registration.',
+        message: 'Public registration is only allowed for Student, Faculty, HOD, or Director roles.',
       });
     }
 
-    // 2. Enforce Development Mode Test Verification gate for staff accounts
-    if (!config.enableDevVerification) {
-      return res.status(403).json({
-        success: false,
-        message:
-          'Staff self-registration is disabled in production mode until official college records verification is connected.',
-      });
-    }
-
-    // 3. Validate common fields
+    // 2. Validate common fields
     const commonError = validateCommonRegistrationInput({
       fullName,
       email,
@@ -197,7 +190,7 @@ exports.register = async (req, res, next) => {
       return res.status(400).json({ success: false, message: commonError });
     }
 
-    // 4. Role-specific validation and department lookup
+    // 3. Role-specific validation and department lookup
     let deptDoc = null;
     if (role === 'Faculty' || role === 'HOD') {
       if (!departmentId || !isValidObjectId(departmentId)) {
@@ -216,29 +209,7 @@ exports.register = async (req, res, next) => {
       return res.status(400).json({ success: false, message: `Designation is required for ${role}.` });
     }
 
-    // 5. Verify identity and role against separate development test records
-    const verification = verifyDevRecord({
-      role,
-      email,
-      departmentCode: deptDoc ? deptDoc.code : null,
-      employeeId,
-      devVerificationCode,
-    });
-
-    if (!verification.valid) {
-      await createAuditLog({
-        action: 'DEV_REGISTRATION_REJECTED',
-        targetType: 'User',
-        details: `Failed dev verification for role=${role}, email=${email}: ${verification.reason}`,
-        req,
-      });
-      return res.status(403).json({
-        success: false,
-        message: verification.reason,
-      });
-    }
-
-    // 6. Check duplicates
+    // 4. Check duplicates
     const normalizedEmail = email.trim().toLowerCase();
     const normalizedEmpId = employeeId.trim().toUpperCase();
 
@@ -260,7 +231,7 @@ exports.register = async (req, res, next) => {
       });
     }
 
-    // 7. Create Staff User
+    // 5. Create Staff User (password hashed automatically by User pre-save bcrypt hook)
     const user = await User.create({
       fullName: fullName.trim(),
       email: normalizedEmail,
@@ -271,7 +242,7 @@ exports.register = async (req, res, next) => {
       designation: designation.trim(),
       mobileNumber: mobileNumber ? mobileNumber.trim() : '',
       isActive: true,
-      isDevVerified: true,
+      isDevVerified: false,
       lastLoginAt: new Date(),
     });
 
@@ -283,7 +254,7 @@ exports.register = async (req, res, next) => {
       action: 'USER_REGISTERED',
       targetType: 'User',
       targetId: populatedUser._id,
-      details: `${role} registered via dev verification (${populatedUser.email})`,
+      details: `${role} registered directly (${populatedUser.email})`,
       req,
     });
 
@@ -301,7 +272,6 @@ exports.register = async (req, res, next) => {
 // POST /api/auth/login
 exports.login = async (req, res, next) => {
   const { email, password } = req.body;
-  console.log(req.body);
   try {
     if (!isValidEmail(email) || !password) {
       return res.status(400).json({
